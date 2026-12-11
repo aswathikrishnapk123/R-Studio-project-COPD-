@@ -1,0 +1,363 @@
+---
+title: "Introduction to Health Data Science (PU5058/PU5063): Assessment 2"
+author: "Student ID:52639057 "
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    toc: true
+    number_sections: false
+---
+
+
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  eval = TRUE, echo = TRUE, message = FALSE, warning = TRUE,
+  fig.width = 7, fig.height = 4.5, fig.align = "center"
+)
+```
+
+```{r packages}
+# Load the packages you use here, and only here. Do not use install.packages().
+library(knitr)
+library(ggplot2)
+
+```
+
+
+# Research question
+
+**Research question:** The baseline physical activity level (low, moderate, high, very high) among adults aged 60 to 75 with COPD , associated with forced vital capacity(FVC, liters) measured at visits from 0 to 6 , taking account of peoples age , sex, BMI, smoking status and exacerbation count?
+
+FVC is a standard spirometry measure that clinicians uses to monitor Reduced lung function, which is central to COPD (chronic obstructive pulmonary disease). i chose physical activity because it is modifiable , that is it is something i could realistically advise patients to change, for example pulmonary rehabilitation, so finding out if it relates to FVC felt clinically useful to me.i felt data suited to my question well, because FVC was measured upto seven times for each person. That meant i could look not groups. I worded this question as an association , rather than effect, because this is an observational study and i cannot claim causation. I also had to think about what else could  explain the link i found.The  Physical activity does not happen in isolation that is the older age, higher BMI and sex all affect lung volumes, and people with more severe diseases may simply be less able to be active, which could make it look like inactivity is causing low FVC when it is actually the other way round. For that reason , i looked at the age, sex, BMI, smoking status and diabetes alongside activity. Height is a major determinant of FVC, but it was not recorded in the data, so i have discussed that later in my limitations.
+
+
+# Data import and structure
+
+```{r import}
+# Import the baseline and the visits data
+# Import both datasets with relative paths and explicit arguments.
+baseline <- read.table("data/Baseline_Data.tsv", header=TRUE, sep="\t",
+                       stringsAsFactors = FALSE, na.strings = "NA")
+visits <- read.table("data/Visits_Data.tsv", header=TRUE, sep="\t", 
+                     stringsAsFactors = FALSE,na.strings = "NA")
+
+# Dimensions, Structure and counts of participants
+dim(baseline)
+dim(visits)
+str(baseline)
+str(visits)
+length(unique(baseline$ID))
+length(unique(visits$ID))
+
+#Number of visit rows per participant
+table(table(visits$ID))
+```
+
+```{r coding}
+#Category labels taken from the data dictionary (Tables 1 and 2)
+sex_labels    <- c("1"="Female","2"="Male")
+smoker_labels  <- c("0"="Never smoked", "1"="Ex-smoker","2"="Current smoker")
+ethinicity_labels <- c("1"="Group1","2"="Group2","3"="Group3")
+```
+
+
+When i first checked the baseline file, i found it had `r nrow(baseline)` rows but only `r length(unique(baseline$ID))` unique participants, so i realised one ID was duplicated which i deal with below. The visits file had `r nrow(visits)` rows for `r length(unique(visits$ID))` participants. Most people had seven rows (visits 0 to 6), while some had only six , which told me a whole visit row was missing rather than recorded as `NA`. I also happen to notice the categorical variables (`sex`, `smoker`, `diabetes`,`ethinicity`, `inhaler`) were stored as numbers and `phy_activity` as text, so i convertedthem to factrors, with physical activity as an ordered factor. I created new versions of these variables with prefix `F` and kept the originals untouched.
+
+# Data quality assessment and cleaning
+## Baseline data
+
+
+```{r clean-baseline}
+# --- Evidence :summaries and tables of every variable---
+summary(baseline)
+table(baseline$sex, useNA = "ifany")
+table(baseline$smoker, useNA = "ifany")
+table(baseline$phy_activity, useNA = "ifany")
+table(baseline$diabetes, useNA = "ifany")
+table(baseline$ethnicity, useNA = "ifany")
+table(baseline$inhaler, useNA = "ifany")
+table(baseline$exacerbations, useNA = "ifany")
+sort(baseline$bmi, decreasing = TRUE) [1:5]   # largest BMIs
+
+# Which ID appears twice?
+baseline[baseline$ID %in% baseline$ID [duplicated(baseline$ID)],]  #duplicated ID
+
+# --- Cleaning :work on a copy and create new variables ---
+# Step A: clean the values first (variables are still numbers or text)
+
+
+# 1. Remove the exact duplicate row
+n_dup <- sum(duplicated(baseline))
+b1 <- baseline[!duplicated(baseline), ]
+
+# 2. Sex: code 12 is invalid , so set it to NA
+n_sex <- sum(b1$sex == 12, na.rm=TRUE)
+b1$sex_clean <- ifelse(b1$sex %in% c(1,2), b1$sex, NA)
+
+# 3. Smoker: -999 is a missing-data code, so set it to NA
+n_smk <- sum(b1$smoker == -999, na.rm=TRUE)
+b1$smoker_clean <-  ifelse(b1$smoker %in% c(0,1,2), b1$smoker, NA)
+
+# 4. BMI: values above 60 are impossible, so set them to NA
+n_bmi <-  sum(b1$bmi>60, na.rm=TRUE)
+b1$bmi_clean <- ifelse(b1$bmi>60, NA, b1$bmi)
+
+# 5. Physical activity: fix the typo "Hihg"
+
+n_hihg <- sum(b1$phy_activity == "Hihg" , na.rm=TRUE)
+b1$phy_clean <- ifelse(b1$phy_activity == "Hihg", "High",b1$phy_activity)
+
+#6. Ethnicity: the dictionary only has groups 1 to 3 , so code 4 becomes NA
+n_eth <- sum(b1$ethnicity ==4, na.rm = TRUE)
+b1$ethnicity_clean <- ifelse(b1$ethnicity %in% c(1,2,3),b1$ethnicity, NA)
+
+# step B: convert to factors AFTER cleaning , using the cleaned variables
+b1$Fsex <- factor(b1$sex_clean, levels = c(1,2), labels = sex_labels)
+b1$Fsmoker <- factor(b1$smoker_clean, levels = c(0,1,2), labels = smoker_labels)
+b1$Fethnicity <- factor(b1$ethnicity_clean, levels = c(1,2,3), labels = ethinicity_labels)
+b1$Fdiabetes <- factor(b1$diabetes, levels = c(0,1), labels = c("No","Yes"))
+b1$Finhaler <- factor(b1$inhaler, levels = c(0,1), labels = c("No","Yes"))
+b1$Fphy <- factor(b1$phy_clean, levels = c("Low", "Moderate", "High", "Very_high"), ordered = TRUE)  #ordered factor: Low< Moderate <High < Very High
+
+# --- check the result ---
+summary(b1$bmi_clean)
+table(b1$Fphy, useNA = "ifany")
+nrow(b1)
+length(unique(b1$ID))
+```
+
+I checked age and exacerbations first and left them alone, as age wwas within the 60 to 75 range given in the brief and exacerbations (0 to 6) looked like plausible counts. For ethnicity , the dictionary only defines three groups, so i treated the four participants coded 4 as an invalid code. this could have been a typing error, but as i could not know which group was intended, i set them to missing. the BMI values of 263 and 286 were clearly impossible . They were most likely misplaced decimal points but because i could not confirm that, i set them to missing rather than guessing. Fewer than 1% of participants were affected , so i felt this was unlikely to change my results.
+
+
+## Visits data
+
+```{r clean-visits}
+# --- Evidence ---
+summary(visits)
+table(visits$visit)
+sum(duplicated(visits[,c("ID", "visit")]))   # repeated ID-visit pairs
+sort(visits$fvc)[1:5]      # lowest FVC values
+sort(visits$fvc, decreasing = TRUE)[1:5]     # highest FVC values
+all(visits$ID %in% baseline$ID)              # is every visit ID in the baseline file
+
+# --- Cleaning ---
+# Some participant have no row at all for a visit. Build every ID x  visit
+# combination and attach the FVC values, so the missing visits show up as NA.
+grid <- expand.grid(ID=unique(visits$ID), visit=0:6, stringsAsFactors = FALSE)
+vis_full <- merge(grid, visits, by=c("ID","visit"), all.x=TRUE)
+vis_full$Fvisit <- factor(vis_full$visit, levels = 0:6)
+
+n_absent <- nrow(vis_full) - nrow(visits)
+n_absent
+```
+
+I then checked the visits file against the baseline file. Every visit ID was present in baseline, there were no duplicated participant-visit pairs , and visit numbers were on;y 0 to 6, which reassuraed me. The FVC values (about 1.7 to 4.9 L) also looked plausible for adults with COPD , so i treated even the lowest values as genuine rather than errors. the main issue i found was that  `r n_absent` participant-visit combinations had no row at all. i created these rows explicitly (with FVC as `NA`) so that i could count missingness per visit - i did not rremove or impute them.
+
+## Data cleaning log
+
+| No. | Dataset and variable | Problem found | Evidence | Kind of problem | Decision | Justification | Values or rows affected |
+|:---|:---|:---|:---|:---|:---|:---|:---|
+| 1 |  baseline, ID| Duplicated ID `COPD000318` | `duplicated()`; both rows identical in every column | Clear error | Removed one copy | Exact duplicate; keeping both would double-weight the participant and duplicate their visits when linked | 1 row |
+| 2 | baseline, sex | Code 12(valid codes 1,2) | `table(sex)` | clear error, uncertain correction | Set to NA | Could be typing error for 1 or 2, but cannot be confirmed |  `r n_sex` value |
+| 3 | baseline, smoker | Value -999 | `table(smoker)`; `summary()` min of -999 | Missing-data code | Set to NA | -999 is a conventional placeholder, not a category; it would badly distort any numeric summary | `r n_smk` values |
+| 4 | baseline, bmi | BMI of 263 and 286 | `summary()` max 286; sorted values jump from40 to 263 | Clear error | Set to NA | BMI  above 60 is essentially impossible; decimal-point slip is likely but unconfirmable |`r n_bmi` values |
+| 5 | baseline, phy_activity | Label "Hihg" | `table(phy_activity)` | Clear error | Recoded to "High" | Obvious typo of an existing category | `r n_hihg` values |
+| 6 | baseline, ethnicity | Code 4, but the dictionary lists only levels 1 to 3 | `table(ethnicity)` | Clear error(correct value unknown) | Set to NA | Not a valid category; cannot guess the intended group | `r n_eth` values | 
+| 7 | baseline, sex, smoker, diabetes, ethnicity, inhaler |Categorical variables stored as numbers | `str()`; data dictionary | Type problem |Converted to factors with dictionary labels, after the values were cleaned (new variables `Fsex`, `Fsmoker`, `Fdiabetes`, `Fethnicity`, `Finhaler`) | Factors give correct tables and plots; converting after cleaning means invalid codes are already NA and cannot become false categories | 5 variables |
+| 8 | baseline , phy_activity | Stored as text with no order | `str()`; data dictionary says categories are ordered  | Type problem | Converted to an ordered factor Low < Moderate <High < Very_high, after fixing "Hihg" (new variable `Fphy`) | Keeps the natural order for tables and plots;  originals are kept | 1 variable|
+| 9 | visits, visit | Stored as number | `str()` | Type problem | Converted to a factor (`Fvisit`) after the full visit grid was built | Allows visit-by-visit summaries | 1 variable |
+| 10 | visits, whole rows | participant-visit rows absent | some participants have 6 rather than 7 rows | Missing information | made explicit as NA rows | Allows visit-level missingness to be counted; no values invented |`r n_absent` rows |
+| 11 | visits, fvc | Lowest and highest FVC values | `sort(fvc)` | Genuine but unusual | kept | Within a clinically plausible range for COPD patients | 0 values | 
+
+
+# Missing data
+
+```{r missing}
+# Baseline: number of missing values in each (cleaned) variable
+b1_vars <- c("age", "Fsex", "Fsmoker", "bmi_clean", "Fphy", "Fdiabetes", "Fethnicity", "Finhaler", "exacerbations" )
+colSums(is.na(b1[, b1_vars]))
+
+# Visits : missing FVC at each visit ( this includes the absent rows)
+miss_n <- tapply(is.na(vis_full$fvc), vis_full$visit, sum)
+miss_pct <- round(100 * tapply(is.na(vis_full$fvc), vis_full$visit, mean),1)
+data.frame(visit = 0:6, n_missing = as.numeric(miss_n), percent_missing =as.numeric(miss_pct))
+
+miss_overall <- round(100* mean(is.na(vis_full$fvc)),1)  # used in text below
+miss_visit6 <- miss_pct["6"]
+
+# How many missing FVC values does each participant have ?
+table(tapply(is.na(vis_full$fvc),vis_full$ID, sum))
+
+# is missing FVC related to baseline  characteristics ?(% of visits with FVC missing)
+vm <- merge(vis_full,b1, by="ID", all.x = TRUE)
+vm$miss <- is.na(vm$fvc)
+round(100 * tapply(vm$miss, vm$Fphy, mean), 1)      # by physical activity
+round(100 * tapply(vm$miss, vm$Fsex, mean),1)       # by sex
+round(100 * tapply(vm$miss, vm$Fdiabetes, mean),1)  # by diabetes
+round(100 * tapply(vm$miss, vm$Finhaler, mean),1)   # by inhaler use
+```
+
+When i looked at missingness , I found baseline missingness was small - just a handful of participants were missing BMI, physical activity, diabetes, ethnicity,  sex or smoking status and some of these were the values i had to set missing myself during cleaning. FVC was missing for roughly  5 to 9% of visits , and the percentage was highest at the final visit, so i could see missing information increased slightly with follow-up , although the increase was modest and not smooth. Missingness  looked similar across physical activity, sex, diabetes  and inhaler groups, with no obvious strong pattern, although these groups were small. I know this does not prove the data are missing completely at random  that is i cannot rule out that FVC was missing because people were unwell, and i cannot test that from the observed data. Because missingness was low and not strongly related to the exposure, i decided to analyse the available data without imputing , and i did not drop participants who missed some visits . I am aware a more formal approach, such as a mixed model which uses all available measurements under a missing-at-random assumption , would be appropriate for any later inferential analysis. participants with a missing activity level (`r sum(is.na(b1$Fphy))`) could not contribuite to my exposure comparison.
+
+
+# Data linkage
+```{r linkage}
+# Expected rows: one row participant - visit in the visits data
+expected_rows <- nrow(vis_full)
+
+# identifiers found in one file but not the other (both directions).
+in_base_not_visits <- b1$ID[!(b1$ID %in% vis_full$ID)]
+in_visits_not_base <- vis_full$ID[!(vis_full$ID %in% b1$ID)]
+in_base_not_visits
+length(in_visits_not_base)
+
+# Link: Keep every visit row and attach each participant's baseline data
+linked <- merge(vis_full,b1,by= "ID", all.x = TRUE)
+
+#Checks
+nrow(linked)   # should equal expected_rows
+expected_rows
+sum(duplicated(linked[,c("ID","visit")]))   # should be 0
+sum(is.na(linked$age))                       # visit rows with no baseline data
+table(table(linked$ID))                     # rows per participant
+```
+
+For the linkage i used one-to-many join -each baseline row was repeated for each of its participants visit rows, so my linked dataset has one row per visit (r expected_rows rows expected for `r length(unique(linked$ID))` participants x 7 visits), and i was pleased to see the observed count matched. I used a left join on the visits data (`all.x = TRUE`) because my analysis unit is the visit and each visit row  needed its baseline characteristics. Two baseline participants (`r paste(in_base_not_visits , collapse= ",")`) had no visit data at all and so dropped out of my linked data, as they contribuited no outcome, while no visit identifier lacked a baseline record. After removing the duplicate baseline row, there were no duplicated participant- visit rows. I realised  that without that cleaning step , the duplicated baseline row would have produced seven spurious extra rows.
+
+
+
+# Exploratory analysis and visualisation
+
+```{r summaries1}
+# One row per participant (only those who have visit data)
+pt <- b1[b1$ID %in% linked$ID, ]
+mean_by_id <- tapply(linked$fvc,  linked$ID, mean , na.rm =TRUE)
+pt$mean_fvc <- as.numeric(mean_by_id[pt$ID])   # each persons average FVC
+
+# Categorical variables: counts and percentages
+for (v in c("Fphy", "Fsex","Fsmoker", "Fdiabetes", "Finhaler")){
+  cat("\n", v , "\n")
+  print(cbind(n=table(pt[[v]]),pct=round(100* prop.table(table(pt[[v]])),1)))
+}
+
+# Age (roughly symmetric): mean and SD by activity group
+round(tapply(pt$age , pt$Fphy, mean), 1)
+round(tapply(pt$age , pt$Fphy, sd), 1)
+
+# BMI and excaerbations (skewed): median and IQR by activity group
+round(tapply(pt$bmi_clean, pt$Fphy, mean, na.rm = TRUE),1)
+round(tapply(pt$bmi_clean, pt$Fphy, IQR, na.rm = TRUE),1)
+tapply(pt$exacerbations, pt$Fphy, median)
+tapply(pt$exacerbations, pt$Fphy, IQR)
+
+# Percentage in each activity group, seperately  for women and men
+round(100* prop.table(table(pt$Fsex, pt$Fphy), 1),1)
+
+# FVC at each visit: number measured , mean and SD
+data.frame(visit=0:6,
+            n=as.numeric(tapply(is.na(linked$fvc), linked$visit, sum)),
+            mean=round(as.numeric(tapply(linked$fvc, linked$visit, mean , na.rm=TRUE)),2),
+            sd = round(as.numeric(tapply(linked$fvc, linked$visit, sd, na.rm= TRUE)),2))
+
+# Each person's average FVC by activity group, then by sex and activity group
+round(tapply(pt$mean_fvc, pt$Fphy, mean),2)
+round(tapply(pt$mean_fvc, pt$Fphy, sd),2)
+round(tapply(pt$mean_fvc , list(pt$Fsex , pt$Fphy),mean),2)
+```
+
+when i looked at the descriptive results, i found mean FVC was almost identical at every visit (about 3.3L), so i saw no clear 
+average decline over six visits in the sample. Mean FVC did rise across activity group from low to very high activity, but the differences were small to me - roughly 0.1 L between lowest and highest - compared to the SD of about 0.43L. What stood out most in my sex-by-activity table was that sex was a far stronger determinant of FVC than activity, with mens mean FVC about 0.5L higher than womens and that the proportion of women differed a little between activity groups. I therefore felt a raw comparisonacross activity groups would be partly confounded, and that within - sex pattern was the more informative one to focus up on.
+
+```{r outcome-over-visits1, fig.cap = 'Mean FVC (liters ) at each visit by baseline physical activity . Error bars show one standard error either side of the mean. Participants with missing activity level are excluded.'}
+# Keep rows with known activity level and FVC
+d <- linked[!is.na(linked$Fphy) & !is.na(linked$fvc), ]
+means <- aggregate(fvc~visit +Fphy, data=d,FUN = mean)
+means$se <- aggregate(fvc~visit +Fphy, data=d, FUN= function(x) sd(x) / sqrt(length(x)))$fvc
+means$lo <- means$fvc-1.96*means$se
+means$hi <- means$fvc+1.96*means$se
+
+ggplot(means, aes(x=visit, y=fvc, colour=Fphy, group=Fphy))+
+  geom_line()+geom_point()+
+  geom_errorbar(aes(ymin=lo,ymax=hi), width=0.12,alpha=0.6)+
+  scale_x_continuous(breaks=0:6)+
+  labs(x="Visit number (0 to 6)",y="Mean FVC (liters)",colour="physical activity")+
+  theme_bw()
+```
+
+In my figure , i could see the activity groups stayed in roughly the same order across visits, with low activity lowest, and none of the lines showed a clear upward or downward trend to me. The confidence intervals overlapped considerably, particularly for  my small low-activity group , so i interepted the figure as suggesting a small difference in level rather than a difference in change over time.
+
+```{r fvc-by-activity-sex,fig.cap="Participant- level mean FVC (liters) across visits by baseline physical activity, seperately for women and men. Boxes show median and interquartile range."}
+ggplot(pt[!is.na(pt$Fphy) & !is.na(pt$Fsex), ], aes(x=Fphy,y= mean_fvc))+
+  geom_boxplot(outlier.shape = 1)+
+  facet_wrap(~ Fsex)+
+  labs(x="Baseline physical activity", y="Mean FVC over visits (litres)")+
+  theme_bw()
+```
+
+When i looked within each sex , i again saw the medians rise slightly from low to very high activity, but the groups overlapped heavily. To me, sex explained most of the visible spread between participants. This supported my decision to adjust for sex, and also for age and BMI , which i found correlated negatively with FVC in these data, in any later modelling.
+
+```{r spagetti, fig.cap="FVC (litres) across visits for a random sample of 40 participants, showing within-person variation" }
+set.seed(2026) # reproducible random sample of participants
+ids <- sample(unique(linked$ID),40)
+ggplot(linked[linked$ID %in% ids, ],aes(x=visit ,y=fvc , group=ID))+
+  geom_line(alpha=0.5)+
+  scale_x_continuous(breaks=0:6)+
+  labs(x="visit number (0 to 6)",y="FVC (litres)")+
+  theme_bw()
+```
+
+when i plotted the individual trajectories , i found they were fairly flat but noisy from visit, with participants differing mostly in their overall level. I took this to mean most of the variation was between people, which is why i thought baseline characteristics such as sex and age mattered more thab visit number.
+
+
+
+
+# Summary and limitations
+
+## Summary of findings
+In my sample of `r length(unique(linked$ID))` adults aged 60 and 75 with COPD , i found mean FVC was about `r round(mean(linked$fvc,na.rm=TRUE),2)` L and remained essentially unchanged across the seven visits. I also found participants who reported higher baseline physical activity tended to have slightly higher FVC: the mean was `r round(mean(pt$mean_fvc[pt$Fphy =="Low"], na.rm=TRUE),2)` L in the low group and `r round(mean(pt$mean_fvc[pt$Fphy =="Very_high"], na.rm=TRUE),2)` L in the very high group, a gradient i also saw within each sex group. To me , these differences were small compared with the person-to-person variation , and i noted the activity groups did not diverge or converge over follow-up . In my data, sex , and to a lesser extend age and BMI , were more strongly related to FVC than activity was. Together, i felt this suggested physical activity may be weakly associated  with higher FVC level, but not with a different pattern of change over six months, and that any association is partly entangled with other characteristics . I want to stress these are descriptive patterns only and do not show that increasing activity would improve FVC.
+
+## Limitations
+*Data quality.* When i checked the data, i found several values were clearly invalid  - a sex code of 12, smoker coded as -999, BMI values above 250, an ethnicity code of 4, a misspelled category, and a duplicated participant . I removed or set to missing only what i was confident was wrong; these each affected fewer than 2% of participants and i felt they were unlikely to change the broad pattern, but for BMI, sex and ethnicity i have to acknowledge the true values are unknown.
+
+*Missing information.* I found about 5 to 9% of FVC measurements were missing , with slightly rise at the last visit . I decided not to impute them. I was concerned that if sicker participants were more likely to miss the visits, my observed FVC at later visits would be too optmistic , which could mask a decline . I recognise this cannot be established from the observed data alone. I also noted a small number of participants lacked baseline characteristics , and two had no visit data at all.
+
+*Observational design.* In my study , physical activity was recorded at baseline only, probably by self-report, so i recognised it may be measured with error and may not reflect activity during follow-up. I was also aware people with worse lung function may be less able to be active (reverse causation), and that unmeasured factors such as height , disease severity , medication adherence, and socioeconomic status could affect both activity and FVC. Height felt particularly important to me, as FVC depends on body size, so i thought differences between groups may partly reflect body size. Consequently , I concluded associations should not be interpreted as causal.
+
+*Descriptive approach.* I used means and confidence intervals without formal adjustment or modelling, so i only examined confounding by sex, age and BMI informally. I know repeated measures from the same person are correlated , so i recognise the simple confidence intervals in my figure treat visits as independent and are too narrow . Some of my groups, such as low activity, are small, so i found estimates for them are imprecise. i think a mixed effects model would be a natural next step for me.
+
+
+## GenAI Declaration
+Generative AI ChatGPT was used to help draft the R markdown code and correct errors in my code, including the summary table code and the spaghetti plot code. I checked the output and take responsibility for the final submission. I checked all output, corrected it where needed, and take responsibility for the final submission. All analysis, interpretation, and writing are my own.
+data.frame(visit=0:6,
+            n=as.numeric(tapply(is.na(linked$fvc), linked$visit, sum)),
+            mean=round(as.numeric(tapply(linked$fvc, linked$visit, mean , na.rm=TRUE)),2),
+            sd = round(as.numeric(tapply(linked$fvc, linked$visit, sd, na.rm= TRUE)),2))
+These were the codes that i wrote using AI. As the prompt i asked was write the missing part of the code as it caused error for me several times .
+
+
+b1_vars <- c("age", "Fsex", "Fsmoker", "bmi_clean", "Fphy", "Fdiabetes", "Fethnicity", "Finhaler", "exacerbations" )
+colSums(is.na(b1[, b1_vars]))
+
+This was the code that i wrote using AI. As the prompt i asked was to correct the code for me as it caused error multiple times.
+
+
+`{r spagetti, fig.cap="FVC (litres) across visits for a random sample of 40 participants, showing within-person variation" }
+set.seed(2026) # reproducible random sample of participants
+ids <- sample(unique(linked$ID),40)
+ggplot(linked[linked$ID %in% ids, ],aes(x=visit ,y=fvc , group=ID))+
+  geom_line(alpha=0.5)+
+  scale_x_continuous(breaks=0:6)+
+  labs(x="visit number (0 to 6)",y="FVC (litres)")+
+  theme_bw()
+`
+i used this code for making spagetti plot as it was different and i found interesting i used the help of AI , as to correct mistakes in my code. By using the prompt correct mistakes in my code.
+
+# Session information
+
+```{r session-info}
+# Records the R and package versions used to produce this report
+sessionInfo()
+```
+
+
